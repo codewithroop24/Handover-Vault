@@ -1,3 +1,4 @@
+working prototype: https://kvault-delta.vercel.app
 # Handover Vault V2 — AWS-only deployment
 
 Institutional knowledge-transfer platform for college societies, student clubs, and project teams. The deployed application uses AWS-managed infrastructure only. It does not call any external cloud, AI, hosting, database, identity, or CDN provider.
