@@ -1,0 +1,19 @@
+{
+  "name": "handover-vault-aws",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build && node scripts/copy-amplify-config.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test frontend/tests/core.test.mjs frontend/tests/demo.test.mjs",
+    "test:backend": "python -m unittest discover -s backend/tests -v"
+  },
+  "dependencies": {
+    "aws-amplify": "6.12.2"
+  },
+  "devDependencies": {
+    "vite": "8.3.0"
+  }
+}

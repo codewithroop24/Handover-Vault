@@ -1,0 +1,2 @@
+# boto3 and botocore are provided natively by the AWS Lambda Python 3.14 runtime.
+# No external third-party runtime dependencies are required.

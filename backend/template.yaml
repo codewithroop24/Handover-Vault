@@ -1,0 +1,827 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Handover Vault V2 — Institutional Knowledge-Transfer Platform (Serverless Python 3.14 + HTTP API + KMS + Bedrock)
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: http://127.0.0.1:5173
+    Description: Amplify Hosting domain allowed for CORS
+  BedrockModelId:
+    Type: String
+    Default: global.amazon.nova-2-lite-v1:0
+    Description: Amazon Nova 2 Lite global inference profile ID
+
+Globals:
+  Function:
+    Runtime: python3.14
+    Architectures:
+      - arm64
+    MemorySize: 512
+    Timeout: 10
+    Tracing: Active
+    CodeUri: .
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref HandoverVaultTable
+        BUCKET_NAME: !Ref DocumentsBucket
+        KMS_KEY_ID: !Ref DocumentsKmsKey
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        USER_POOL_ID: !Ref UserPool
+        ALLOWED_ORIGIN: !Ref AllowedOrigin
+
+Resources:
+  DocumentsKmsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Customer-managed KMS key for private Handover Vault S3 documents
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableRootPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+
+  DynamoDbKmsAccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Allows Lambda roles to use the Handover Vault KMS key only through DynamoDB.
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowKeyUseThroughDynamoDBOnly
+            Effect: Allow
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+              - kms:CreateGrant
+            Resource: !GetAtt DocumentsKmsKey.Arn
+            Condition:
+              StringLike:
+                kms:ViaService: 'dynamodb.*.amazonaws.com'
+
+  HandoverVaultTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'HandoverVault-${AWS::StackName}'
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt DocumentsKmsKey.Arn
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - '*'
+            AllowedMethods:
+              - GET
+              - PUT
+            AllowedOrigins:
+              - !Ref AllowedOrigin
+            MaxAge: 300
+
+  DocumentsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DocumentsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnforceTLSOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt DocumentsBucket.Arn
+              - !Sub '${DocumentsBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: HandoverVaultUsers
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 10
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: name
+          AttributeDataType: String
+          Mutable: true
+          Required: true
+        - Name: societyId
+          AttributeDataType: String
+          Mutable: true
+          Required: false
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: HandoverVaultWebClient
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      ReadAttributes:
+        - email
+        - email_verified
+        - name
+        - custom:societyId
+      WriteAttributes:
+        - email
+        - name
+      EnableTokenRevocation: true
+      PreventUserExistenceErrors: ENABLED
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        RefreshToken: days
+
+  GroupAdmin:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admin
+      UserPoolId: !Ref UserPool
+      Precedence: 1
+
+  GroupSocietyAdmin:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: SocietyAdmin
+      UserPoolId: !Ref UserPool
+      Precedence: 1
+
+  GroupOutgoingLead:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: OutgoingLead
+      UserPoolId: !Ref UserPool
+      Precedence: 2
+
+  GroupIncomingLead:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: IncomingLead
+      UserPoolId: !Ref UserPool
+      Precedence: 3
+
+  GroupFacultyAdvisor:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: FacultyAdvisor
+      UserPoolId: !Ref UserPool
+      Precedence: 4
+
+  GroupMember:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Member
+      UserPoolId: !Ref UserPool
+      Precedence: 5
+
+  HandoverVaultHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      CorsConfiguration:
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowOrigins:
+          - !Ref AllowedOrigin
+      Auth:
+        DefaultAuthorizer: CognitoJwtAuthorizer
+        Authorizers:
+          CognitoJwtAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}'
+              audience:
+                - !Ref UserPoolClient
+
+  HandoversFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.handovers.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListHandovers:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers
+            Method: GET
+        CreateHandover:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers
+            Method: POST
+        GetHandover:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}
+            Method: GET
+        UpdateHandover:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}
+            Method: PUT
+        DeleteHandover:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}
+            Method: DELETE
+        StatusHandover:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/status
+            Method: PATCH
+        TransitionHandover:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/transition
+            Method: POST
+        HandoverHistory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/history
+            Method: GET
+        HandoverSummary:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/summary
+            Method: GET
+
+  DocumentsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.documents.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+        - S3CrudPolicy:
+            BucketName: !Ref DocumentsBucket
+        - Statement:
+            - Sid: AllowDocumentEncryptionThroughS3Only
+              Effect: Allow
+              Action:
+                - kms:GenerateDataKey
+                - kms:Decrypt
+              Resource: !GetAtt DocumentsKmsKey.Arn
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub 's3.${AWS::Region}.amazonaws.com'
+                  kms:CallerAccount: !Ref AWS::AccountId
+      Events:
+        PresignUpload:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/documents
+            Method: POST
+        PresignUploadAlias:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /uploads/presign
+            Method: POST
+        CompleteUploadAlias:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /uploads/complete
+            Method: POST
+        ConfirmUpload:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/documents/{docId}/confirm
+            Method: POST
+        DownloadDocument:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/documents/{docId}/download
+            Method: GET
+        GetDocumentText:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/documents/{docId}/text
+            Method: GET
+        DeleteDocument:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/documents/{docId}
+            Method: DELETE
+
+  MemoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.memory.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListMemory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /memory/sources
+            Method: GET
+        CreateMemory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /memory/sources
+            Method: POST
+        GetMemory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /memory/sources/{id}
+            Method: GET
+        UpdateMemory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /memory/sources/{id}
+            Method: PUT
+        ArchiveMemory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /memory/sources/{id}
+            Method: DELETE
+        SearchMemory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /memory/search
+            Method: GET
+
+  ChecklistsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.checklists.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListChecklists:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists
+            Method: GET
+        CreateChecklist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists
+            Method: POST
+        GetChecklist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists/{id}
+            Method: GET
+        UpdateChecklist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists/{id}
+            Method: PUT
+        ListTemplates:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists/templates
+            Method: GET
+        CreateTemplate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists/templates
+            Method: POST
+        UpdateTemplate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists/templates/{id}
+            Method: PATCH
+        FromTemplate:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /checklists/from-template
+            Method: POST
+
+  VendorsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.vendors.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListVendors:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /vendors
+            Method: GET
+        ListSponsors:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /sponsors
+            Method: GET
+        CreateVendor:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /vendors
+            Method: POST
+        UpdateVendor:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /vendors/{id}
+            Method: PUT
+        DeleteVendor:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /vendors/{id}
+            Method: DELETE
+        VendorHistory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /vendors/{id}/history
+            Method: GET
+        LogVendorInteraction:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /vendors/{id}/interactions
+            Method: POST
+        LinkVendor:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/vendors/{vendorId}
+            Method: POST
+        UnlinkVendor:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /handovers/{id}/vendors/{vendorId}
+            Method: DELETE
+
+  TasksFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.tasks.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListTasks:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /tasks
+            Method: GET
+        CreateTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /tasks
+            Method: POST
+        UpdateTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /tasks/{id}
+            Method: PUT
+        PatchTaskStatus:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /tasks/{id}/status
+            Method: PATCH
+
+  AuditFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.audit.handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListAudit:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /audit
+            Method: GET
+        GetAudit:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /audit/{id}
+            Method: GET
+
+  MembersFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.members.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+                - cognito-idp:AdminAddUserToGroup
+                - cognito-idp:AdminRemoveUserFromGroup
+                - cognito-idp:AdminDisableUser
+              Resource: !GetAtt UserPool.Arn
+      Events:
+        Me:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /me
+            Method: GET
+        ListMembers:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /members
+            Method: GET
+        AddMember:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /members
+            Method: POST
+        InviteMember:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /members/invitations
+            Method: POST
+        SetMemberRole:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /members/{id}/role
+            Method: PUT
+        SetMemberGroup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /members/{id}/group
+            Method: PUT
+        DeleteMember:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /members/{id}
+            Method: DELETE
+
+  SecretReferencesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.secret_references.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+      Events:
+        ListSecretRefs:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /secret-references
+            Method: GET
+        CreateSecretRef:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /secret-references
+            Method: POST
+        UpdateSecretRef:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /secret-references/{id}
+            Method: PUT
+
+  AssistantFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src.handlers.assistant.handler
+      Timeout: 30
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoverVaultTable
+        - !Ref DynamoDbKmsAccessPolicy
+        - Statement:
+            - Sid: InvokeAmazonNovaInferenceProfile
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}'
+            - Sid: InvokeAmazonNovaModelsForGlobalInference
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/amazon.nova-2-lite-v1:0'
+                - 'arn:aws:bedrock:::foundation-model/amazon.nova-2-lite-v1:0'
+      Events:
+        AssistantAsk:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/ask
+            Method: POST
+        AssistantSummarise:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/summarise
+            Method: POST
+        AssistantReview:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/handover-review
+            Method: POST
+        AssistantChecklist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/generate-checklist
+            Method: POST
+        AssistantEventPlan:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/event-plan
+            Method: POST
+        AssistantVendorInsights:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/vendor-insights
+            Method: POST
+        AssistantDraftMessage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/draft-message
+            Method: POST
+        AssistantFeedback:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/feedback
+            Method: POST
+        AssistantListConversations:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/conversations
+            Method: GET
+        AssistantGetConversation:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/conversations/{id}
+            Method: GET
+        AssistantDeleteConversation:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /assistant/conversations/{id}
+            Method: DELETE
+        LegacySummarize:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /ai/summarize
+            Method: POST
+        LegacyAsk:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HandoverVaultHttpApi
+            Path: /ai/ask
+            Method: POST
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway HTTP API invoke URL
+    Value: !Sub 'https://${HandoverVaultHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+  ApiId:
+    Description: API Gateway HTTP API ID
+    Value: !Ref HandoverVaultHttpApi
+  TableName:
+    Description: DynamoDB single-table name
+    Value: !Ref HandoverVaultTable
+  DocumentsBucketName:
+    Description: Private S3 document bucket name
+    Value: !Ref DocumentsBucket
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Description: Cognito Web App Client ID
+    Value: !Ref UserPoolClient
+  DocumentsKmsKeyArn:
+    Description: Customer-managed KMS key ARN encrypting S3 documents
+    Value: !GetAtt DocumentsKmsKey.Arn
