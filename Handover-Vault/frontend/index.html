@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A trusted knowledge handover workspace for student teams.">
+  <title>Handover Vault</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="Handover Vault home">
+        <span class="brand-mark">HV</span><span>Handover<span class="brand-light">Vault</span></span>
+      </a>
+      <p class="nav-label">WORKSPACE</p>
+      <nav class="nav-links" aria-label="Main navigation">
+        <button class="nav-link active" data-view="overview">◫ <span>Overview</span></button>
+        <button class="nav-link" data-view="handovers">▤ <span>All handovers</span></button>
+        <button class="nav-link" data-view="tasks">☷ <span>Open tasks</span></button>
+      </nav>
+      <div class="sidebar-note">
+        <span class="dot"></span>
+        <div><strong>Demo workspace</strong><small>Sample data only</small></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div><p class="eyebrow">TEAM KNOWLEDGE, CARRIED FORWARD</p><h1 id="page-title">Overview</h1></div>
+        <button class="primary-button" id="new-handover-button">＋ New handover</button>
+      </header>
+
+      <section class="stats-grid" aria-label="Handover summary">
+        <article class="stat-card"><span class="stat-label">Total handovers</span><strong id="stat-total">0</strong><small>Across this workspace</small></article>
+        <article class="stat-card"><span class="stat-label">Awaiting acceptance</span><strong id="stat-pending">0</strong><small>Sent or received</small></article>
+        <article class="stat-card"><span class="stat-label">Open tasks</span><strong id="stat-tasks">0</strong><small>Work still to carry forward</small></article>
+      </section>
+
+      <section class="content-panel" id="overview-view">
+        <div class="panel-heading"><div><p class="eyebrow">CONTINUITY, NOT CHAOS</p><h2>Recent handovers</h2><p class="muted">Know what was done, what remains and who owns the next step.</p></div><button class="text-button" data-view="handovers">View all →</button></div>
+        <div id="recent-list" class="handover-list"></div>
+      </section>
+
+      <section class="content-panel hidden" id="handovers-view">
+        <div class="panel-heading"><div><p class="eyebrow">YOUR KNOWLEDGE ARCHIVE</p><h2>All handovers</h2><p class="muted">Search the history of work passed between team members.</p></div></div>
+        <label class="search-box">⌕ <input id="search-input" type="search" placeholder="Search title, team or person..."></label>
+        <div id="all-list" class="handover-list"></div>
+      </section>
+
+      <section class="content-panel hidden" id="tasks-view">
+        <div class="panel-heading"><div><p class="eyebrow">NOTHING FALLS THROUGH</p><h2>Open tasks</h2><p class="muted">Unfinished work carried into the next term.</p></div></div>
+        <div id="task-list" class="task-list"></div>
+      </section>
+
+      <footer><span>Handover Vault</span><span>Built for teams that keep knowledge moving.</span></footer>
+    </main>
+  </div>
+
+  <dialog id="create-dialog" class="modal">
+    <form id="create-form" method="dialog">
+      <div class="modal-heading"><div><p class="eyebrow">PASS THE CONTEXT FORWARD</p><h2>Create a handover</h2></div><button class="icon-button" type="button" id="close-dialog" aria-label="Close">×</button></div>
+      <div class="form-grid">
+        <label class="full">Handover title<input name="title" required maxlength="90" placeholder="e.g. Robotics Club — Annual Tech Fest"></label>
+        <label>Club / team<input name="teamName" required maxlength="70" placeholder="Robotics Club"></label>
+        <label>Due date<input name="dueDate" type="date"></label>
+        <label>Outgoing member<input name="fromName" required maxlength="70" placeholder="Outgoing lead"></label>
+        <label>Successor<input name="toName" required maxlength="70" placeholder="Incoming lead"></label>
+        <label class="full">Handover summary<textarea name="summary" required rows="4" maxlength="1200" placeholder="What should the next person know before taking over?"></textarea></label>
+        <label class="full">Open tasks (one per line)<textarea name="tasks" rows="3" placeholder="Confirm venue booking&#10;Collect final sponsor logo"></textarea></label>
+      </div>
+      <p class="form-hint">Use fictional/sample details in this prototype. Never enter passwords, API keys or private credentials.</p>
+      <div class="modal-actions"><button type="button" class="secondary-button" id="cancel-create">Cancel</button><button class="primary-button" type="submit">Save handover</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="detail-dialog" class="modal detail-modal">
+    <div id="detail-content"></div>
+    <div class="modal-actions"><button class="secondary-button" id="close-detail">Close</button></div>
+  </dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
